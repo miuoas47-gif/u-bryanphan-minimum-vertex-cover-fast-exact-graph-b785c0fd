@@ -25,7 +25,9 @@ BIT = [1 << i for i in range(40)]
 
 def alpha_sparse(adj, n):
     """Size of a maximum independent set, by branch-and-reduce."""
-    closed = [adj[i] | BIT[i] for i in range(n)]
+    # Negated closed neighbourhoods, so removing one from a mask is a
+    # single AND with no inversion in the inner loop.
+    closed = [~(adj[i] | BIT[i]) for i in range(n)]
     cache = {}
 
     def solve(mask, adj=adj, closed=closed, cache=cache):
@@ -62,7 +64,7 @@ def alpha_sparse(adj, n):
             if low >= 0:
                 # A vertex of degree at most one is in some optimum.
                 taken += 1
-                mask &= ~closed[low]
+                mask &= closed[low]
                 continue
             if deg2 >= 0:
                 v = deg2
@@ -72,10 +74,10 @@ def alpha_sparse(adj, n):
                 if adj[u] >> w & 1:
                     # Triangle: taking v loses nothing.
                     taken += 1
-                    mask &= ~closed[v]
+                    mask &= closed[v]
                     continue
-                a = 1 + solve(mask & ~closed[v])
-                b = 2 + solve(mask & ~closed[u] & ~closed[w])
+                a = 1 + solve(mask & closed[v])
+                b = 2 + solve(mask & closed[u] & closed[w])
                 r = a if a >= b else b
             elif deg3 >= 0:
                 v = deg3
@@ -84,22 +86,22 @@ def alpha_sparse(adj, n):
                 nb ^= BIT[u]
                 w = (nb & -nb).bit_length() - 1
                 x = (nb ^ BIT[w]).bit_length() - 1
-                r = 1 + solve(mask & ~closed[v])
+                r = 1 + solve(mask & closed[v])
                 if not adj[u] >> w & 1:
-                    cand = 2 + solve(mask & ~closed[u] & ~closed[w])
+                    cand = 2 + solve(mask & closed[u] & closed[w])
                     if cand > r:
                         r = cand
                 if not adj[u] >> x & 1:
-                    cand = 2 + solve(mask & ~closed[u] & ~closed[x])
+                    cand = 2 + solve(mask & closed[u] & closed[x])
                     if cand > r:
                         r = cand
                 if not adj[w] >> x & 1:
-                    cand = 2 + solve(mask & ~closed[w] & ~closed[x])
+                    cand = 2 + solve(mask & closed[w] & closed[x])
                     if cand > r:
                         r = cand
             else:
                 v = best_v
-                a = 1 + solve(mask & ~closed[v])
+                a = 1 + solve(mask & closed[v])
                 b = solve(mask ^ BIT[v])
                 r = a if a >= b else b
             cache[mask] = r
@@ -130,12 +132,15 @@ def alpha_dense(adj, n, degs, relabel):
 
     full = (1 << n) - 1
     comp = [full ^ (adj[i] | BIT[i]) for i in range(n)]
-    comp_closed = [comp[i] | BIT[i] for i in range(n)]
+    # Negated, as in alpha_sparse: one AND per colouring step.
+    comp_closed = [~(comp[i] | BIT[i]) for i in range(n)]
 
     # Greedy independent set, lowest degree first, as the first bound.
+    # After relabelling the degrees are already in ascending order,
+    # so the greedy scan needs no sort in that case.
     blocked = 0
     best = [0]
-    for v in sorted(range(n), key=degs.__getitem__):
+    for v in (range(n) if relabel else sorted(range(n), key=degs.__getitem__)):
         if not blocked & BIT[v]:
             best[0] += 1
             blocked |= adj[v] | BIT[v]
@@ -143,27 +148,26 @@ def alpha_dense(adj, n, degs, relabel):
     def expand(r, cand, comp=comp, comp_closed=comp_closed, best=best):
         # Greedy colouring of the complement graph: colour classes are
         # cliques of the original graph, so a vertex coloured k can
-        # extend the current clique by at most k.
+        # extend the current clique by at most k.  Vertex and colour
+        # are packed into one int (colour in the high bits; vertices
+        # are below 64), so the colouring builds a single list.
         verts = []
-        cols = []
         va = verts.append
-        ca = cols.append
         p = cand
         k = 0
         while p:
-            k += 1
+            k += 64
             avail = p
             while avail:
                 lsb = avail & -avail
                 v = lsb.bit_length() - 1
-                va(v)
-                ca(k)
+                va(k | v)
                 p ^= lsb
-                avail &= ~comp_closed[v]
-        for i in range(len(verts) - 1, -1, -1):
-            if r + cols[i] <= best[0]:
+                avail &= comp_closed[v]
+        for vc in reversed(verts):
+            if r + (vc >> 6) <= best[0]:
                 return
-            v = verts[i]
+            v = vc & 63
             new_cand = cand & comp[v]
             if new_cand:
                 expand(r + 1, new_cand)
@@ -180,7 +184,11 @@ def min_cover(adj, n):
     avg = sum(degs) / n
     if avg < 4.5:
         return n - alpha_sparse(adj, n)
-    relabel = avg <= 9.0 and max(degs) - min(degs) >= 3
+    # Relabelling by degree pays up to a higher average degree than
+    # first tuned: on medium-density graphs (average degree 9 to 12)
+    # it cuts the colouring search by far more than the rebuild
+    # costs, while denser graphs are already proved quickly.
+    relabel = avg <= 12.0 and max(degs) - min(degs) >= 3
     return n - alpha_dense(adj, n, degs, relabel)
 
 
